@@ -18,6 +18,7 @@ if "pywebio" not in sys.modules:
     pywebio.start_server = lambda *args, **kwargs: None
     pywebio_input = types.ModuleType("pywebio.input")
     pywebio_input.checkbox = lambda *args, **kwargs: []
+    pywebio_input.actions = lambda *args, **kwargs: "cancel"
     pywebio_input.input = lambda *args, **kwargs: ""
     pywebio_output = types.ModuleType("pywebio.output")
     for name in ("put_markdown", "put_table", "put_text", "popup", "put_html"):
@@ -132,7 +133,8 @@ class PhotoSafetyTests(unittest.TestCase):
               mock.patch.object(photos, "_scan_album_dirs", return_value=[]),
               mock.patch.object(photos.ui, "progress_start"),
               mock.patch.object(photos.ui, "progress_done")):
-            self.assertFalse(photos.backup(Path("unused")))
+            self.assertEqual(photos.prepare_backup()["albums"], [])
+            self.assertFalse(photos.backup(Path("unused"), {"root": "/sdcard", "albums": []}))
 
     def test_restore_raises_when_an_album_push_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -156,7 +158,8 @@ class PhotoSafetyTests(unittest.TestCase):
                   mock.patch.object(photos.adb, "shell", return_value=""),
                   mock.patch.object(
                       photos.adb, "run_adb",
-                      return_value=SimpleNamespace(returncode=1, stderr="push failed"))):
+                      side_effect=photos.adb.AdbError("push failed")),
+                  mock.patch.object(photos.time, "sleep")):
                 with self.assertRaisesRegex(RuntimeError, "部分失败"):
                     photos.restore(root)
 

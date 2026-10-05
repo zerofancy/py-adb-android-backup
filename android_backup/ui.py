@@ -6,7 +6,7 @@ import logging
 import sys
 from typing import Any, Iterable, List, Mapping
 
-from pywebio.input import checkbox, input as web_input
+from pywebio.input import checkbox, actions, input as web_input
 from pywebio.output import put_markdown, put_table, put_text
 from pywebio.output import Output, popup, put_html, put_scrollable, use_scope
 
@@ -94,6 +94,13 @@ def show_error(msg: str) -> None:
 
 def ask_path(prompt: str) -> str:
     return web_input(prompt, type="text", required=True)
+
+
+def confirm_backup() -> bool:
+    return actions("确认以上范围后开始备份", buttons=[
+        {"label": "开始备份", "value": "start"},
+        {"label": "取消", "value": "cancel"},
+    ]) == "start"
 
 
 # -------------------------- 实时进度输出 helper --------------------------

@@ -320,16 +320,22 @@ def backup_one_package(pkg: str, dest_dir: Path) -> Dict:
     return entry
 
 
-def backup(dest_dir: Path) -> None:
+def prepare_backup() -> List[str]:
+    ui.progress_start("读取应用列表")
     pkgs = list_third_party_packages()
+    ui.progress_done("读取应用列表", True, f"发现 {len(pkgs)} 个第三方应用")
     if not pkgs:
         logger.warning("未在设备上找到第三方应用")
-        return
+        return []
     logger.info("第三方应用共 %d 个", len(pkgs))
     selected = select_packages_interactive(pkgs)
+    return list(dict.fromkeys(pkg for pkg in selected if pkg in pkgs))
+
+
+def backup(dest_dir: Path, plan: List[str]) -> bool:
+    selected = list(dict.fromkeys(plan))
     if not selected:
-        logger.info("用户未选择任何应用，跳过 apps 备份")
-        return
+        return False
 
     apps_root = dest_dir / "apps"
     apps_root.mkdir(parents=True, exist_ok=True)
@@ -364,6 +370,7 @@ def backup(dest_dir: Path) -> None:
         encoding="utf-8",
     )
     logger.info("apps 备份完成，共 %d 个包", len(entries))
+    return True
 
 
 # -------------------------- 恢复 --------------------------

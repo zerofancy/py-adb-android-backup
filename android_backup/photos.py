@@ -395,25 +395,37 @@ def select_albums_interactive(albums: List[Dict]) -> List[str]:
 
 # -------------------------- 备份 --------------------------
 
-def backup(dest_dir: Path) -> bool:
+def prepare_backup() -> Dict:
     root = _resolve_root()
     logger.info("相册根目录: %s", root)
 
     # 1) 扫描候选相册
     ui.progress_start("扫描相册目录")
     albums = _scan_album_dirs(root)
-    album_by_rel = {a["rel_path"]: a for a in albums}
     ui.progress_done("扫描相册目录", True,
                      f"发现 {len(albums)} 个含媒体文件的目录" if albums
                      else "未发现相册目录，将直接跳过")
     if not albums:
         logger.info("未在 %s 下找到相册目录，跳过相册备份", root)
-        return False
+        return {"root": root, "albums": []}
 
     # 2) 二级勾选
     selected = select_albums_interactive(albums)
+    selected = set(selected)
+    chosen = [a for a in albums if a["rel_path"] in selected]
+    for album in chosen:
+        _validated_rel_path(album["rel_path"])
+    return {"root": root, "albums": chosen}
+
+
+def backup(dest_dir: Path, plan: Dict) -> bool:
+    root = plan["root"]
+    albums = plan["albums"]
+    album_by_rel = {a["rel_path"]: a for a in albums}
+    selected = list(album_by_rel)
+    for rel in selected:
+        _validated_rel_path(rel)
     if not selected:
-        logger.info("用户未勾选任何相册，跳过相册备份")
         return False
 
     photos_root = dest_dir / "photos"
@@ -619,6 +631,8 @@ def restore(src_dir: Path) -> bool:
 
         total_ok += album_ok
         total_skipped += album_skipped
+        if album_skipped:
+            failed_albums.append(rel)
         detail = f"{album_ok} 成功, {album_skipped} 跳过"
         ui.progress_done(f"恢复相册 {rel}", True, detail)
 

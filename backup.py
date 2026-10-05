@@ -105,8 +105,9 @@ def _run() -> None:
     )
     # 再次过滤：防止 PyWebIO 在旧版本下仍可能返回 disabled 项的值
     selected = [
-        sid for sid in selected
-        if not (ITEM_BY_ID[sid].get("requires_root") and not has_root)
+        sid for sid in dict.fromkeys(selected)
+        if sid in ITEM_BY_ID
+        and not (ITEM_BY_ID[sid].get("requires_root") and not has_root)
     ]
     if not selected:
         if has_root:
@@ -115,21 +116,73 @@ def _run() -> None:
             ui.show_error("未选择任何备份项（可能是未 root 导致所有项被禁用），已取消")
         return
 
-    # 5) 创建备份目录
-    backup_dir = _new_backup_dir()
+    # 收集全部范围，期间只查询设备，不产生备份副作用。
+    ui.begin_progress_section("配置备份范围")
+    plans = {}
+    rows = []
+    summary = []
+    for item_id in selected:
+        item = ITEM_BY_ID[item_id]
+        try:
+            if item_id == "photos":
+                plan = photos.prepare_backup()
+                targets = [a["rel_path"] for a in plan["albums"]]
+            elif item_id == "apps":
+                plan = apps.prepare_backup()
+                targets = []
+                for pkg in plan:
+                    label = apps._get_app_label(pkg)
+                    targets.append(f"{label} ({pkg})" if label else pkg)
+            else:
+                plan = None
+                targets = ["完整范围"]
+            if not targets:
+                row = [item["label"], "⏭️ 已跳过", "未选择可备份内容"]
+                rows.append(row)
+                summary.append(row)
+                continue
+            plans[item_id] = plan
+            summary.append([item["label"], "待执行", f"{len(targets)} 项：" + ", ".join(targets)])
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("配置 %s 失败", item_id)
+            row = [item["label"], "❌ 配置失败", str(exc)]
+            rows.append(row)
+            summary.append(row)
+
+    ui.show_result("备份范围汇总", summary)
+    if not plans:
+        ui.show_error("没有可执行的备份项，已取消")
+        return
+    if not ui.confirm_backup():
+        put_text("已取消备份")
+        return
+
+    # 最后一次输入结束后复核设备和权限，再创建输出目录。
+    try:
+        if adb.ensure_device() != serial:
+            raise RuntimeError("连接设备已改变，请重新配置备份范围")
+        if any(ITEM_BY_ID[sid].get("requires_root") for sid in plans):
+            if not adb.has_root_access():
+                raise RuntimeError("Root 权限已丢失，无法执行所选备份范围")
+        backup_dir = _new_backup_dir()
+    except Exception as exc:  # noqa: BLE001
+        ui.show_error(str(exc))
+        return
     logger.info("创建备份目录: %s", backup_dir)
     put_text(f"备份目录: {backup_dir}")
 
     # 6) 执行备份 —— 接入实时进度框架，每项开始/结束都在网页上追加输出
     ui.begin_progress_section("备份执行进度")
-    rows = []
     items_meta = []
-    for item_id in selected:
+    for item_id, plan in plans.items():
         item = ITEM_BY_ID[item_id]
         backend = BACKEND_BY_ID[item_id]
         ui.progress_start(item["label"])
         try:
-            result = backend.backup(backup_dir)
+            if item_id in ("photos", "apps"):
+                result = backend.backup(backup_dir, plan)
+            else:
+                result = backend.backup(backup_dir)
             if result is False:
                 rows.append([item["label"], "⏭️ 已跳过", "未选择可备份内容"])
                 ui.progress_done(item["label"], True, "已跳过")
