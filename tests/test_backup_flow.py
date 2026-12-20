@@ -27,7 +27,7 @@ class BackupFlowTests(unittest.TestCase):
         def start():
             events.append('confirm')
             return confirm
-        def create():
+        def create(parent=None):
             events.append('mkdir')
             directory.mkdir()
             return directory
@@ -43,8 +43,8 @@ class BackupFlowTests(unittest.TestCase):
             for name in ('begin_progress_section', 'progress_start', 'progress_done',
                          'show_warning', 'show_error', 'show_result'):
                 stack.enter_context(mock.patch.object(ui, name))
-            stack.enter_context(mock.patch.object(backup, 'put_markdown'))
-            stack.enter_context(mock.patch.object(backup, 'put_text'))
+            stack.enter_context(mock.patch.object(backup.ui, 'out_md'))
+            stack.enter_context(mock.patch.object(backup.ui, 'out_text'))
             stack.enter_context(mock.patch.object(backup.adb, 'ensure_device', side_effect=devices or ['device', 'device']))
             stack.enter_context(mock.patch.object(backup.adb, 'try_adb_root'))
             stack.enter_context(mock.patch.object(backup.adb, 'has_root_access', side_effect=roots or [root, root]))

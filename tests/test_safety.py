@@ -21,7 +21,7 @@ if "pywebio" not in sys.modules:
     pywebio_input.actions = lambda *args, **kwargs: "cancel"
     pywebio_input.input = lambda *args, **kwargs: ""
     pywebio_output = types.ModuleType("pywebio.output")
-    for name in ("put_markdown", "put_table", "put_text", "popup", "put_html"):
+    for name in ("put_markdown", "put_table", "put_text", "popup", "put_html", "put_scrollable"):
         setattr(pywebio_output, name, lambda *args, **kwargs: None)
     pywebio_output.Output = object
     pywebio_output.use_scope = lambda *args, **kwargs: mock.MagicMock()

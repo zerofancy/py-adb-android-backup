@@ -1,6 +1,14 @@
 """ADB 命令封装。
 
 所有 adb 命令的执行入口集中在本模块，统一打印控制台日志。
+
+Root 模式（_ROOT_MODE，由 has_root_access() 探测确定）：
+    - "adb"：`adb root` 生效，shell 本身就是 uid 0，命令原样执行。
+    - "su" ：量产版 adbd 不允许 adb root，但设备有 Magisk/KernelSU 等 su。
+             所有 `adb shell` 命令统一改写为 `su -c '<原命令>'` 以 root 执行；
+             adb pull/push 不受影响（打包产物都在 /data/local/tmp 等
+             shell 可访问路径，且已 chmod 644）。
+    - None ：无 root，命令原样执行。
 """
 
 from __future__ import annotations
@@ -12,6 +20,8 @@ from pathlib import Path
 from typing import List, Optional
 
 logger = logging.getLogger("android_backup.adb")
+
+_ROOT_MODE: Optional[str] = None   # None | "adb" | "su"
 
 
 class AdbError(RuntimeError):
@@ -25,31 +35,62 @@ def _adb_binary() -> str:
     return adb
 
 
-def run_adb(args: List[str], check: bool = True, capture: bool = True) -> subprocess.CompletedProcess:
+def _sh_quote(s: str) -> str:
+    """POSIX 单引号包裹（内部单引号转义为 '\\'''），供设备端 shell 解析。"""
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def _wrap_shell_with_su(args: List[str]) -> List[str]:
+    """su 模式下把 `adb shell <cmd>` 改写为 `adb shell su -c '<cmd>'`。"""
+    if _ROOT_MODE != "su" or not args or args[0] != "shell" or len(args) < 2:
+        return args
+    device_cmd = " ".join(args[1:])
+    if not device_cmd:
+        return args
+    return ["shell", "su -c " + _sh_quote(device_cmd)]
+
+
+def run_adb(args: List[str], check: bool = True, capture: bool = True,
+            binary: bool = False, input_data: Optional[bytes] = None
+            ) -> subprocess.CompletedProcess:
     """执行一条 adb 命令。
 
     Args:
         args: 不含 "adb" 前缀的参数列表。
         check: 失败时是否抛出 AdbError。
         capture: 是否捕获 stdout/stderr 文本。
+        binary: True 时 stdout/stderr 按 bytes 返回（用于 content read 等
+            二进制输出场景），input_data 作为 stdin 传入。
     """
+    args = _wrap_shell_with_su(args)
     cmd = [_adb_binary(), *args]
     logger.info("$ %s", " ".join(cmd))
     proc = subprocess.run(
         cmd,
         check=False,
-        text=True,
+        text=not binary,
         capture_output=capture,
+        input=input_data,
     )
     if proc.stdout:
-        for line in proc.stdout.rstrip().splitlines():
-            logger.info("  out| %s", line)
+        if binary:
+            logger.info("  out| <%d bytes>", len(proc.stdout))
+        else:
+            for line in proc.stdout.rstrip().splitlines():
+                logger.info("  out| %s", line)
     if proc.stderr:
-        for line in proc.stderr.rstrip().splitlines():
-            logger.info("  err| %s", line)
+        if binary:
+            logger.info("  err| <%d bytes>", len(proc.stderr))
+        else:
+            for line in proc.stderr.rstrip().splitlines():
+                logger.info("  err| %s", line)
     if check and proc.returncode != 0:
+        if binary:
+            err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        else:
+            err = (proc.stderr or "").strip()
         raise AdbError(
-            f"adb 命令失败: {' '.join(cmd)} (exit={proc.returncode})\n{proc.stderr.strip()}"
+            f"adb 命令失败: {' '.join(cmd)} (exit={proc.returncode})\n{err}"
         )
     return proc
 
@@ -104,14 +145,34 @@ def try_adb_root() -> bool:
 def has_root_access() -> bool:
     """检测当前 adb shell 是否具备 root 权限（uid == 0）。
 
+    探测顺序：
+      1. 已判定 su 模式：复核一次（此时命令已被 su 包装），仍为 0 则 True；
+      2. `id -u` 直接为 0（adb root 生效）→ 模式 "adb"；
+      3. `su -c 'id -u'` 为 0（Magisk/KernelSU 等）→ 模式 "su"；
+      4. 兜底尝试读取 /data/misc 私有目录。
+
     前提：已连接到设备。不抛异常，仅返回布尔值。
     """
+    global _ROOT_MODE
+    if _ROOT_MODE == "su":
+        proc = run_adb(["shell", "id -u"], check=False, capture=True)
+        return proc.returncode == 0 and proc.stdout.strip() == "0"
+
     proc = run_adb(["shell", "id -u"], check=False, capture=True)
-    if proc.returncode != 0:
-        return False
-    out = proc.stdout.strip()
-    if out == "0":
+    if proc.returncode == 0 and proc.stdout.strip() == "0":
+        _ROOT_MODE = "adb"
+        logger.info("root 模式: adb root（shell 即 uid 0）")
         return True
+
+    # su 探测：量产版 adbd 拒绝 adb root，但设备可能有 Magisk 等 su
+    probe = run_adb(["shell", "su -c 'id -u' 2>/dev/null"],
+                    check=False, capture=True)
+    lines = [ln.strip() for ln in probe.stdout.splitlines() if ln.strip()]
+    if probe.returncode == 0 and lines and lines[-1] == "0":
+        _ROOT_MODE = "su"
+        logger.info("root 模式: su（Magisk/KernelSU），adb shell 命令将经 su -c 执行")
+        return True
+
     # 兜底：直接尝试读取 /data/misc 这类需 root 的系统私有目录
     probe = run_adb(
         ["shell", "ls /data/misc >/dev/null 2>&1 && echo YES || echo NO"],
